@@ -7,6 +7,9 @@ import {
   generatePreview4Bit,
 } from "./preview.js";
 
+const MAX_DIMENSION = 10000;
+const MAX_PIXELS = 250000000;
+
 // DOM Elements
 const dropZone = document.getElementById("dropZone");
 const fileInput = document.getElementById("fileInput");
@@ -262,9 +265,8 @@ function handleCropOptionChange() {
   if (customCropInputs) {
     customCropInputs.style.display = isCustom || isFit ? "flex" : "none";
   }
-  // Show background color for Fit and Custom
   if (fitOptions) {
-    fitOptions.style.display = isFit || isCustom ? "block" : "none";
+    fitOptions.style.display = isFit ? "block" : "none";
   }
   if (cropPositionSelector) {
     cropPositionSelector.style.display = showCropPosition ? "block" : "none";
@@ -380,8 +382,8 @@ function calculateFitParams(
     targetHeight / sourceHeight
   );
 
-  const drawWidth = Math.round(sourceWidth * scale);
-  const drawHeight = Math.round(sourceHeight * scale);
+  const drawWidth = Math.max(1, Math.round(sourceWidth * scale));
+  const drawHeight = Math.max(1, Math.round(sourceHeight * scale));
 
   const extraX = targetWidth - drawWidth;
   const extraY = targetHeight - drawHeight;
@@ -523,7 +525,6 @@ function handleFile(file) {
 
     img.onload = () => {
       // Security: Validate image dimensions to prevent memory exhaustion
-      const MAX_DIMENSION = 10000; // Reasonable limit
       if (img.width > MAX_DIMENSION || img.height > MAX_DIMENSION) {
         showNotification(
           `Image dimensions too large. Maximum is ${MAX_DIMENSION}px on any side.`,
@@ -536,7 +537,6 @@ function handleFile(file) {
       }
 
       // Security: Check total pixel count to prevent memory exhaustion
-      const MAX_PIXELS = 250000000; // ~250MP (reasonable limit for processing)
       if (img.width * img.height > MAX_PIXELS) {
         showNotification(
           "Image is too large. Please resize before converting.",
@@ -619,98 +619,101 @@ function clearImage() {
   switchTab("preview");
 }
 
+function getTargetDimensions() {
+  let width = currentImage.width;
+  let height = currentImage.height;
+
+  if (cropXteink?.checked) {
+    width = 480;
+    height = 800;
+  } else if (cropCustom?.checked || cropFit?.checked) {
+    width = customWidth.valueAsNumber;
+    height = customHeight.valueAsNumber;
+  }
+
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    return { error: "Invalid dimensions. Please enter positive integers." };
+  }
+  if (width > MAX_DIMENSION || height > MAX_DIMENSION || width * height > MAX_PIXELS) {
+    return { error: "Target dimensions are too large. Please use smaller dimensions." };
+  }
+  return { width, height };
+}
+
+function renderImage({ width: targetWidth, height: targetHeight }) {
+  // Set canvas dimensions for processing
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Get position for placement (only if not original size)
+  const needsSizing =
+    targetWidth !== currentImage.width ||
+    targetHeight !== currentImage.height;
+  const position = needsSizing ? getSelectedCropPosition() : "center";
+
+  if (cropFit && cropFit.checked) {
+    // Fill background then draw fitted image
+    const bg = parseHexColorToRGBA(backgroundColorInput ? backgroundColorInput.value : "#000000");
+    ctx.fillStyle = `rgb(${bg.r}, ${bg.g}, ${bg.b})`;
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+
+    const fit = calculateFitParams(
+      currentImage.width,
+      currentImage.height,
+      targetWidth,
+      targetHeight,
+      position
+    );
+    ctx.drawImage(
+      currentImage,
+      0,
+      0,
+      currentImage.width,
+      currentImage.height,
+      fit.dx,
+      fit.dy,
+      fit.drawWidth,
+      fit.drawHeight
+    );
+  } else {
+    // Calculate and apply cover/crop
+    const crop = calculateCropParams(
+      currentImage.width,
+      currentImage.height,
+      targetWidth,
+      targetHeight,
+      position
+    );
+
+    ctx.drawImage(
+      currentImage,
+      crop.sourceX,
+      crop.sourceY,
+      crop.sourceWidth,
+      crop.sourceHeight,
+      0,
+      0,
+      targetWidth,
+      targetHeight
+    );
+  }
+
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
 function updatePreview() {
   if (!currentImage) return;
 
+  const dimensions = getTargetDimensions();
+  if (dimensions.error) {
+    // Ignore incomplete input while editing and remove the previous preview.
+    previewCanvas.width = 0;
+    return;
+  }
+
   try {
-    // Determine target dimensions based on crop option
-    let targetWidth = currentImage.width;
-    let targetHeight = currentImage.height;
-
-    if (cropXteink && cropXteink.checked) {
-      targetWidth = 480;
-      targetHeight = 800;
-    } else if (cropCustom && cropCustom.checked) {
-      targetWidth = parseInt(customWidth.value) || currentImage.width;
-      targetHeight = parseInt(customHeight.value) || currentImage.height;
-    } else if (cropFit && cropFit.checked) {
-      // For Fit, use custom box by default if provided; otherwise keep current image dimensions
-      const w = parseInt(customWidth?.value);
-      const h = parseInt(customHeight?.value);
-      if (Number.isInteger(w) && w > 0) targetWidth = w;
-      if (Number.isInteger(h) && h > 0) targetHeight = h;
-    }
-
-    // Validate dimensions
-    if (
-      targetWidth <= 0 ||
-      targetHeight <= 0 ||
-      !Number.isInteger(targetWidth) ||
-      !Number.isInteger(targetHeight)
-    ) {
-      return;
-    }
-
-    // Set canvas dimensions for processing
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Get position for placement (only if not original size)
-    const needsSizing =
-      targetWidth !== currentImage.width ||
-      targetHeight !== currentImage.height;
-    const position = needsSizing ? getSelectedCropPosition() : "center";
-
-    if (cropFit && cropFit.checked) {
-      // Fill background then draw fitted image
-      const bg = parseHexColorToRGBA(backgroundColorInput ? backgroundColorInput.value : "#000000");
-      ctx.fillStyle = `rgb(${bg.r}, ${bg.g}, ${bg.b})`;
-      ctx.fillRect(0, 0, targetWidth, targetHeight);
-
-      const fit = calculateFitParams(
-        currentImage.width,
-        currentImage.height,
-        targetWidth,
-        targetHeight,
-        position
-      );
-      ctx.drawImage(
-        currentImage,
-        0,
-        0,
-        currentImage.width,
-        currentImage.height,
-        fit.dx,
-        fit.dy,
-        fit.drawWidth,
-        fit.drawHeight
-      );
-    } else {
-      // Calculate and apply cover/crop
-      const crop = calculateCropParams(
-        currentImage.width,
-        currentImage.height,
-        targetWidth,
-        targetHeight,
-        position
-      );
-
-      ctx.drawImage(
-        currentImage,
-        crop.sourceX,
-        crop.sourceY,
-        crop.sourceWidth,
-        crop.sourceHeight,
-        0,
-        0,
-        targetWidth,
-        targetHeight
-      );
-    }
-
-    // Get image data
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const imageData = renderImage(dimensions);
 
     // Generate preview based on compression level
     let previewImageData;
@@ -793,119 +796,9 @@ function convertToBMP() {
   );
 
   try {
-    // Determine target dimensions based on crop option
-    let targetWidth = currentImage.width;
-    let targetHeight = currentImage.height;
-
-    if (cropXteink && cropXteink.checked) {
-      targetWidth = 480;
-      targetHeight = 800;
-    } else if (cropCustom && cropCustom.checked) {
-      targetWidth = parseInt(customWidth.value) || currentImage.width;
-      targetHeight = parseInt(customHeight.value) || currentImage.height;
-    } else if (cropFit && cropFit.checked) {
-      const w = parseInt(customWidth?.value);
-      const h = parseInt(customHeight?.value);
-      if (Number.isInteger(w) && w > 0) targetWidth = w;
-      if (Number.isInteger(h) && h > 0) targetHeight = h;
-    }
-    // If original, keep current dimensions
-
-    // Security: Validate target dimensions before setting canvas
-    const MAX_DIMENSION = 10000;
-    const MAX_PIXELS = 250000000;
-    if (
-      targetWidth > MAX_DIMENSION ||
-      targetHeight > MAX_DIMENSION ||
-      targetWidth * targetHeight > MAX_PIXELS
-    ) {
-      showNotification(
-        "Target dimensions are too large. Please use smaller dimensions.",
-        "error",
-        notificationText,
-        notificationIcon,
-        notification
-      );
-      convertBtn.disabled = false;
-      return;
-    }
-
-    if (
-      targetWidth <= 0 ||
-      targetHeight <= 0 ||
-      !Number.isInteger(targetWidth) ||
-      !Number.isInteger(targetHeight)
-    ) {
-      showNotification(
-        "Invalid dimensions. Please enter positive integers.",
-        "error",
-        notificationText,
-        notificationIcon,
-        notification
-      );
-      convertBtn.disabled = false;
-      return;
-    }
-
-    // Set canvas dimensions
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Get position for placement (only if not original size)
-    const needsSizing =
-      targetWidth !== currentImage.width ||
-      targetHeight !== currentImage.height;
-    const position = needsSizing ? getSelectedCropPosition() : "center";
-
-    if (cropFit && cropFit.checked) {
-      const bg = parseHexColorToRGBA(backgroundColorInput ? backgroundColorInput.value : "#000000");
-      ctx.fillStyle = `rgb(${bg.r}, ${bg.g}, ${bg.b})`;
-      ctx.fillRect(0, 0, targetWidth, targetHeight);
-
-      const fit = calculateFitParams(
-        currentImage.width,
-        currentImage.height,
-        targetWidth,
-        targetHeight,
-        position
-      );
-      ctx.drawImage(
-        currentImage,
-        0,
-        0,
-        currentImage.width,
-        currentImage.height,
-        fit.dx,
-        fit.dy,
-        fit.drawWidth,
-        fit.drawHeight
-      );
-    } else {
-      // Calculate and apply crop
-      const crop = calculateCropParams(
-        currentImage.width,
-        currentImage.height,
-        targetWidth,
-        targetHeight,
-        position
-      );
-
-      ctx.drawImage(
-        currentImage,
-        crop.sourceX,
-        crop.sourceY,
-        crop.sourceWidth,
-        crop.sourceHeight,
-        0,
-        0,
-        targetWidth,
-        targetHeight
-      );
-    }
-
-    // Use manual BMP encoder (browsers don't natively support image/bmp format)
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const dimensions = getTargetDimensions();
+    if (dimensions.error) throw new RangeError(dimensions.error);
+    const imageData = renderImage(dimensions);
 
     // Choose encoding based on compression level
     let bmpBlob;
